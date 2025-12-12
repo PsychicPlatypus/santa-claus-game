@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(mkdir:*)",
+      "Bash(go build:*)",
+      "Bash(timeout 5 go run:*)",
+      "Bash(go get:*)",
+      "Bash(go mod tidy:*)"
+    ]
+  }
+}
