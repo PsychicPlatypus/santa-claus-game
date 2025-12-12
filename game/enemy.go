@@ -8,17 +8,13 @@ import (
 )
 
 const (
-	EnemyWidth      = 80
-	EnemyHeight     = 80
-	EnemyHitboxW    = 40
-	EnemyHitboxH    = 70
-	EnemyHitboxOffX = 20
-	EnemyHitboxOffY = 10
-	EnemySpeed      = 3
-	EnemyJumpForce  = -10
-	EnemyGravity    = 0.5
-	EnemyMaxFall    = 12
-	EnemyAnimSpeed  = 4
+	EnemyWidth     = 80
+	EnemyHeight    = 80
+	EnemySpeed     = 3
+	EnemyJumpForce = -10
+	EnemyGravity   = 0.5
+	EnemyMaxFall   = 12
+	EnemyAnimSpeed = 4
 )
 
 type Enemy struct {
@@ -31,6 +27,7 @@ type Enemy struct {
 	AnimTick       int
 	RunningFrames  []*ebiten.Image
 	IsActive       bool
+	Hitbox         Hitbox
 }
 
 func NewEnemy(x, y float64, assets *Assets) *Enemy {
@@ -42,6 +39,7 @@ func NewEnemy(x, y float64, assets *Assets) *Enemy {
 		FacingLeft:    true, // Start facing left (towards player spawn)
 		RunningFrames: assets.ElfRunningFrames,
 		IsActive:      true,
+		Hitbox:        assets.EnemyHitbox,
 	}
 }
 
@@ -76,10 +74,15 @@ func (e *Enemy) Update(platforms []*Platform, playerX float64) {
 	// Check horizontal collisions
 	for _, plat := range platforms {
 		if e.collidesWith(plat) {
+			// Get current hitbox offset (direction-aware)
+			offsetX := e.Hitbox.OffsetX
+			if e.FacingLeft {
+				offsetX = e.Width - e.Hitbox.OffsetX - e.Hitbox.Width
+			}
 			if e.VelX > 0 {
-				e.X = plat.X - EnemyHitboxOffX - EnemyHitboxW
+				e.X = plat.X - offsetX - e.Hitbox.Width
 			} else if e.VelX < 0 {
-				e.X = plat.X + plat.Width - EnemyHitboxOffX
+				e.X = plat.X + plat.Width - offsetX
 			}
 			// Hit a wall - try to jump over it
 			if e.OnGround {
@@ -97,10 +100,10 @@ func (e *Enemy) Update(platforms []*Platform, playerX float64) {
 	for _, plat := range platforms {
 		if e.collidesWith(plat) {
 			if e.VelY > 0 {
-				e.Y = plat.Y - EnemyHitboxOffY - EnemyHitboxH
+				e.Y = plat.Y - e.Hitbox.OffsetY - e.Hitbox.Height
 				e.OnGround = true
 			} else if e.VelY < 0 {
-				e.Y = plat.Y + plat.Height - EnemyHitboxOffY
+				e.Y = plat.Y + plat.Height - e.Hitbox.OffsetY
 			}
 			e.VelY = 0
 		}
@@ -111,10 +114,13 @@ func (e *Enemy) Update(platforms []*Platform, playerX float64) {
 }
 
 func (e *Enemy) checkLedgeAndJump(platforms []*Platform) {
+	// Get direction-aware hitbox
+	hx, hy, hw, hh := e.GetHitbox()
+
 	// Check if there's ground ahead in the direction we're moving
-	checkX := e.X + EnemyHitboxOffX
+	checkX := hx
 	if !e.FacingLeft {
-		checkX = e.X + EnemyHitboxOffX + EnemyHitboxW
+		checkX = hx + hw
 	}
 
 	// Check a point ahead and below
@@ -124,7 +130,7 @@ func (e *Enemy) checkLedgeAndJump(platforms []*Platform) {
 	} else {
 		aheadX += 20
 	}
-	belowY := e.Y + EnemyHitboxOffY + EnemyHitboxH + 10
+	belowY := hy + hh + 10
 
 	// See if there's a platform at that position
 	hasGroundAhead := false
@@ -144,13 +150,12 @@ func (e *Enemy) checkLedgeAndJump(platforms []*Platform) {
 }
 
 func (e *Enemy) collidesWith(plat *Platform) bool {
-	hx := e.X + EnemyHitboxOffX
-	hy := e.Y + EnemyHitboxOffY
+	hx, hy, hw, hh := e.GetHitbox()
 
 	return hx < plat.X+plat.Width &&
-		hx+EnemyHitboxW > plat.X &&
+		hx+hw > plat.X &&
 		hy < plat.Y+plat.Height &&
-		hy+EnemyHitboxH > plat.Y
+		hy+hh > plat.Y
 }
 
 func (e *Enemy) CollidesWithPlayer(player *Player) bool {
@@ -159,12 +164,11 @@ func (e *Enemy) CollidesWithPlayer(player *Player) bool {
 	}
 
 	hx, hy, hw, hh := player.GetHitbox()
-	ex := e.X + EnemyHitboxOffX
-	ey := e.Y + EnemyHitboxOffY
+	ex, ey, ew, eh := e.GetHitbox()
 
-	return hx < ex+EnemyHitboxW &&
+	return hx < ex+ew &&
 		hx+hw > ex &&
-		hy < ey+EnemyHitboxH &&
+		hy < ey+eh &&
 		hy+hh > ey
 }
 
@@ -209,10 +213,11 @@ func (e *Enemy) Draw(screen *ebiten.Image, cameraX float64, debugMode bool) {
 
 	// Debug hitbox
 	if debugMode {
-		x := float32(e.X + EnemyHitboxOffX - cameraX)
-		y := float32(e.Y + EnemyHitboxOffY)
-		w := float32(EnemyHitboxW)
-		h := float32(EnemyHitboxH)
+		hx, hy, hw, hh := e.GetHitbox()
+		x := float32(hx - cameraX)
+		y := float32(hy)
+		w := float32(hw)
+		h := float32(hh)
 
 		strokeWidth := float32(2)
 		col := color.RGBA{255, 0, 255, 255} // Magenta for enemies
@@ -225,5 +230,11 @@ func (e *Enemy) Draw(screen *ebiten.Image, cameraX float64, debugMode bool) {
 }
 
 func (e *Enemy) GetHitbox() (x, y, w, h float64) {
-	return e.X + EnemyHitboxOffX, e.Y + EnemyHitboxOffY, EnemyHitboxW, EnemyHitboxH
+	// Mirror the hitbox offset when sprite is flipped
+	offsetX := e.Hitbox.OffsetX
+	if e.FacingLeft {
+		// When flipped, the offset needs to be mirrored within the sprite width
+		offsetX = e.Width - e.Hitbox.OffsetX - e.Hitbox.Width
+	}
+	return e.X + offsetX, e.Y + e.Hitbox.OffsetY, e.Hitbox.Width, e.Hitbox.Height
 }

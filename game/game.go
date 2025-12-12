@@ -42,6 +42,12 @@ type Game struct {
 
 	// Walking sound
 	walkingSoundPlayer *audio.Player
+
+	// Fall out sound (tracked so we can stop it on restart)
+	fallOutSoundPlayer *audio.Player
+
+	// Projectiles
+	Bottles []*Bottle
 }
 
 func NewGame() (*Game, error) {
@@ -63,6 +69,13 @@ func NewGame() (*Game, error) {
 }
 
 func (g *Game) loadLevel(levelNum int) {
+	// Stop sounds from previous level
+	g.stopWalkingSound()
+	g.stopFallOutSound()
+
+	// Clear bottles from previous level
+	g.Bottles = nil
+
 	g.CurrentLevel = NewLevel(g.Assets, levelNum)
 	g.Player = NewPlayer(
 		g.CurrentLevel.PlayerStartX,
@@ -115,6 +128,7 @@ func (g *Game) playMusicForLevel(levelNum int) {
 		return
 	}
 
+	player.SetVolume(MusicVolume)
 	player.Play()
 	g.musicPlayer = player
 	g.currentMusicNum = musicNum
@@ -129,6 +143,12 @@ func (g *Game) Update() error {
 		}
 	} else {
 		g.debugKeyHeld = false
+	}
+
+	// R key restarts current level at any time
+	if ebiten.IsKeyPressed(ebiten.KeyR) {
+		g.loadLevel(g.LevelNum)
+		return nil
 	}
 
 	switch g.State {
@@ -151,6 +171,23 @@ func (g *Game) updatePlaying() {
 
 	// Update player
 	g.Player.Update(allPlatforms)
+
+	// Play jump sound if player just jumped
+	if g.Player.JustJumped {
+		g.Assets.PlayJumpSound()
+	}
+
+	// Handle bottle throwing
+	if g.Player.JustThrewBottle {
+		g.spawnBottle()
+		g.Assets.PlayThrowSound()
+	}
+
+	// Update bottles
+	g.updateBottles()
+
+	// Handle walking sound
+	g.updateWalkingSound()
 
 	// Update cracking ice (animation and check if player is standing on it)
 	if g.CurrentLevel.UpdateCrackingIce(g.Player) {
@@ -186,7 +223,7 @@ func (g *Game) updatePlaying() {
 	// Check if player fell off level - trigger death animation
 	if !g.Player.IsDead && g.CurrentLevel.CheckPlayerFell(g.Player) {
 		g.Player.Die()
-		g.Assets.PlayFallOutSound()
+		g.playFallOutSound()
 	}
 
 	// Wait for death animation to finish before showing game over
@@ -221,18 +258,11 @@ func (g *Game) updateLevelComplete() {
 }
 
 func (g *Game) updateGameOver() {
-	// Press R to restart current level
-	if ebiten.IsKeyPressed(ebiten.KeyR) {
-		g.loadLevel(g.LevelNum)
-	}
+	// R key is handled globally in Update()
 }
 
 func (g *Game) updateVictory() {
-	// Press R to restart from level 1
-	if ebiten.IsKeyPressed(ebiten.KeyR) {
-		g.LevelNum = 1
-		g.loadLevel(g.LevelNum)
-	}
+	// R key is handled globally in Update()
 }
 
 func (g *Game) Draw(screen *ebiten.Image) {
@@ -246,6 +276,11 @@ func (g *Game) Draw(screen *ebiten.Image) {
 
 	// Draw level (platforms and flag)
 	g.CurrentLevel.Draw(screen, g.CameraX, g.DebugMode)
+
+	// Draw bottles
+	for _, bottle := range g.Bottles {
+		bottle.Draw(screen, g.CameraX)
+	}
 
 	// Draw player
 	g.Player.Draw(screen, g.CameraX, g.DebugMode)
@@ -341,10 +376,10 @@ func (g *Game) drawUI(screen *ebiten.Image) {
 		if g.DebugMode {
 			debugStatus = "  [DEBUG ON]"
 		}
-		ebitenutil.DebugPrint(screen, fmt.Sprintf("Level %d/%d%s\nArrows/WASD: Move  Space/Up/W: Jump  =: Toggle Debug", g.LevelNum, g.MaxLevels, debugStatus))
+		ebitenutil.DebugPrint(screen, fmt.Sprintf("Level %d/%d  Bottles: %d%s\nArrows/WASD: Move  Space/Up/W: Jump  J: Throw  R: Restart  =: Debug", g.LevelNum, g.MaxLevels, g.Player.BottleCount, debugStatus))
 	case StateLevelComplete:
 		ebitenutil.DebugPrintAt(screen, "LEVEL COMPLETE!", ScreenWidth/2-60, ScreenHeight/2-20)
-		ebitenutil.DebugPrintAt(screen, "Press ENTER or SPACE to continue", ScreenWidth/2-120, ScreenHeight/2+10)
+		ebitenutil.DebugPrintAt(screen, "Press ENTER or SPACE to continue (R to restart)", ScreenWidth/2-170, ScreenHeight/2+10)
 	case StateGameOver:
 		ebitenutil.DebugPrintAt(screen, "GAME OVER", ScreenWidth/2-40, ScreenHeight/2-20)
 		ebitenutil.DebugPrintAt(screen, "Press R to restart", ScreenWidth/2-70, ScreenHeight/2+10)
@@ -356,4 +391,106 @@ func (g *Game) drawUI(screen *ebiten.Image) {
 
 func (g *Game) Layout(outsideWidth, outsideHeight int) (int, int) {
 	return ScreenWidth, ScreenHeight
+}
+
+func (g *Game) updateWalkingSound() {
+	// Should play walking sound when player is walking or running on ground
+	shouldPlay := !g.Player.IsDead &&
+		g.Player.OnGround &&
+		(g.Player.State == StateWalking || g.Player.State == StateRunning)
+
+	if shouldPlay {
+		// Start walking sound if not already playing
+		if g.walkingSoundPlayer == nil || !g.walkingSoundPlayer.IsPlaying() {
+			g.startWalkingSound()
+		}
+	} else {
+		// Stop walking sound
+		g.stopWalkingSound()
+	}
+}
+
+func (g *Game) startWalkingSound() {
+	if g.Assets.WalkingSound == nil {
+		return
+	}
+
+	// Stop existing sound if any
+	g.stopWalkingSound()
+
+	// Create looping sound
+	loop := audio.NewInfiniteLoop(bytes.NewReader(g.Assets.WalkingSound), int64(len(g.Assets.WalkingSound)))
+	player, err := g.Assets.AudioContext.NewPlayer(loop)
+	if err != nil {
+		return
+	}
+
+	player.SetVolume(WalkingVolume)
+	player.Play()
+	g.walkingSoundPlayer = player
+}
+
+func (g *Game) stopWalkingSound() {
+	if g.walkingSoundPlayer != nil {
+		g.walkingSoundPlayer.Close()
+		g.walkingSoundPlayer = nil
+	}
+}
+
+func (g *Game) playFallOutSound() {
+	if g.Assets.FallOutSound == nil {
+		return
+	}
+
+	// Stop any existing fall out sound
+	g.stopFallOutSound()
+
+	player := g.Assets.AudioContext.NewPlayerFromBytes(g.Assets.FallOutSound)
+	player.SetVolume(SFXVolume)
+	player.Play()
+	g.fallOutSoundPlayer = player
+}
+
+func (g *Game) stopFallOutSound() {
+	if g.fallOutSoundPlayer != nil {
+		g.fallOutSoundPlayer.Close()
+		g.fallOutSoundPlayer = nil
+	}
+}
+
+func (g *Game) spawnBottle() {
+	// Spawn bottle from player's position
+	spawnX := g.Player.X + g.Player.Width/2
+	spawnY := g.Player.Y + g.Player.Height/3
+
+	bottle := NewBottle(spawnX, spawnY, g.Player.FacingLeft, g.Assets.BottleSprite)
+	g.Bottles = append(g.Bottles, bottle)
+}
+
+func (g *Game) updateBottles() {
+	// Get all collidable platforms for bottle collision
+	allPlatforms := g.CurrentLevel.GetAllCollidablePlatforms()
+
+	// Update all bottles
+	for _, bottle := range g.Bottles {
+		bottle.Update(g.CurrentLevel.Height, allPlatforms)
+
+		// Check collision with enemies
+		for _, enemy := range g.CurrentLevel.Enemies {
+			if bottle.CollidesWithEnemy(enemy) {
+				bottle.Active = false
+				enemy.IsActive = false
+				g.Assets.PlayElfDeathSound()
+			}
+		}
+	}
+
+	// Remove inactive bottles
+	activeBottles := make([]*Bottle, 0)
+	for _, bottle := range g.Bottles {
+		if bottle.Active {
+			activeBottles = append(activeBottles, bottle)
+		}
+	}
+	g.Bottles = activeBottles
 }

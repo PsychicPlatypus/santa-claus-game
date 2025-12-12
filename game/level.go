@@ -62,7 +62,7 @@ func (l *Level) addHazard(x, y float64, sprite *ebiten.Image) {
 			X:      x,
 			Y:      y,
 			Width:  float64(bounds.Dx()),
-			Height: (float64(bounds.Dy())),
+			Height: float64(bounds.Dy()),
 			Sprite: sprite,
 		})
 	}
@@ -135,14 +135,14 @@ func createLevel1(assets *Assets) *Level {
 	// === HAZARDS ===
 	// Spikes at the end of platform 1 2 (550, 480, width 210)
 
-	level.addHazard(690, 480-70, assets.Tiles["spikesBottom"])
-	level.addHazard(1200, 360-70, assets.Tiles["spikesBottom"])
-	level.addHazard(1300, 360-70, assets.Tiles["spikesBottom"])
-	level.addHazard(1400, 360-70, assets.Tiles["spikesBottom"])
-	level.addHazard(1800, 650-70, assets.Tiles["spikesBottom"])
-	level.addHazard(1900, 650-70, assets.Tiles["spikesBottom"])
-	level.addHazard(2000, 650-70, assets.Tiles["spikesBottom"])
-	level.addHazard(2100, 650-70, assets.Tiles["spikesBottom"])
+	level.addHazard(690, 480-35, assets.Tiles["spikesBottom"])
+	level.addHazard(1200, 360-35, assets.Tiles["spikesBottom"])
+	level.addHazard(1300, 360-35, assets.Tiles["spikesBottom"])
+	level.addHazard(1400, 360-35, assets.Tiles["spikesBottom"])
+	level.addHazard(1800, 650-35, assets.Tiles["spikesBottom"])
+	level.addHazard(1900, 650-35, assets.Tiles["spikesBottom"])
+	level.addHazard(2000, 650-35, assets.Tiles["spikesBottom"])
+	level.addHazard(2100, 650-35, assets.Tiles["spikesBottom"])
 
 	// === ENEMIES ===
 	level.Enemies = append(level.Enemies, NewEnemy(800, 200, assets))

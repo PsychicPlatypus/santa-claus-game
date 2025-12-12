@@ -13,12 +13,6 @@ const (
 	PlayerWidth  = 100
 	PlayerHeight = 90
 
-	// Hitbox dimensions (tighter than sprite)
-	HitboxWidth   = 50
-	HitboxHeight  = 80
-	HitboxOffsetX = 25 // Offset from left edge of sprite to hitbox
-	HitboxOffsetY = 10 // Offset from top edge of sprite to hitbox
-
 	// Sprite has transparent padding at bottom, so render it lower
 	SpriteRenderOffsetY = -10
 
@@ -54,6 +48,14 @@ type Player struct {
 	IsDead       bool
 	JustJumped   bool // Set to true on frame when jump starts
 
+	// Calculated hitbox based on visible sprite pixels
+	Hitbox Hitbox
+
+	// Bottle throwing
+	BottleCount     int
+	JustThrewBottle bool
+	throwKeyHeld    bool
+
 	// Animation frames from assets
 	IdleSprite    *ebiten.Image
 	WalkingFrames []*ebiten.Image
@@ -69,6 +71,8 @@ func NewPlayer(x, y float64, assets *Assets) *Player {
 		Width:         PlayerWidth,
 		Height:        PlayerHeight,
 		State:         StateIdle,
+		Hitbox:        assets.PlayerHitbox,
+		BottleCount:   2,
 		IdleSprite:    assets.PlayerIdle,
 		WalkingFrames: assets.PlayerWalking,
 		RunningFrames: assets.PlayerRunning,
@@ -78,8 +82,9 @@ func NewPlayer(x, y float64, assets *Assets) *Player {
 }
 
 func (p *Player) Update(platforms []*Platform) {
-	// Clear jump flag from previous frame
+	// Clear flags from previous frame
 	p.JustJumped = false
+	p.JustThrewBottle = false
 
 	// Don't update physics if dead
 	if p.IsDead {
@@ -102,12 +107,17 @@ func (p *Player) Update(platforms []*Platform) {
 	// Check horizontal collisions
 	for _, plat := range platforms {
 		if p.collidesWith(plat) {
+			// Get direction-aware offset
+			offsetX := p.Hitbox.OffsetX
+			if p.FacingLeft {
+				offsetX = p.Width - p.Hitbox.OffsetX - p.Hitbox.Width
+			}
 			if p.VelX > 0 {
 				// Moving right - align hitbox right edge to platform left edge
-				p.X = plat.X - HitboxOffsetX - HitboxWidth
+				p.X = plat.X - offsetX - p.Hitbox.Width
 			} else if p.VelX < 0 {
 				// Moving left - align hitbox left edge to platform right edge
-				p.X = plat.X + plat.Width - HitboxOffsetX
+				p.X = plat.X + plat.Width - offsetX
 			}
 			p.VelX = 0
 		}
@@ -123,11 +133,11 @@ func (p *Player) Update(platforms []*Platform) {
 		if p.collidesWith(plat) {
 			if p.VelY > 0 {
 				// Falling - align hitbox bottom to platform top
-				p.Y = plat.Y - HitboxOffsetY - HitboxHeight
+				p.Y = plat.Y - p.Hitbox.OffsetY - p.Hitbox.Height
 				p.OnGround = true
 			} else if p.VelY < 0 {
 				// Jumping up - align hitbox top to platform bottom
-				p.Y = plat.Y + plat.Height - HitboxOffsetY
+				p.Y = plat.Y + plat.Height - p.Hitbox.OffsetY
 			}
 			p.VelY = 0
 		}
@@ -156,14 +166,21 @@ func (p *Player) handleInput() {
 	movingLeft := ebiten.IsKeyPressed(ebiten.KeyLeft) || ebiten.IsKeyPressed(ebiten.KeyA)
 	movingRight := ebiten.IsKeyPressed(ebiten.KeyRight) || ebiten.IsKeyPressed(ebiten.KeyD)
 
-	if movingLeft {
-		p.VelX = -MoveSpeed
-		p.FacingLeft = true
-	} else if movingRight {
-		p.VelX = MoveSpeed
-		p.FacingLeft = false
+	if p.OnGround {
+		if movingLeft {
+			p.VelX = -MoveSpeed
+			p.FacingLeft = true
+		} else if movingRight {
+			p.VelX = MoveSpeed
+			p.FacingLeft = false
+		}
+	} else {
+		if movingLeft && !p.FacingLeft {
+			p.VelX = -MoveSpeed * 0.5
+		} else if movingRight && p.FacingLeft {
+			p.VelX = MoveSpeed * 0.5
+		}
 	}
-
 	// Jumping
 	if p.OnGround && (ebiten.IsKeyPressed(ebiten.KeySpace) || ebiten.IsKeyPressed(ebiten.KeyUp) || ebiten.IsKeyPressed(ebiten.KeyW)) {
 		if p.VelX >= MoveSpeed || p.VelX <= -MoveSpeed {
@@ -177,6 +194,17 @@ func (p *Player) handleInput() {
 		p.AnimTick = 0
 		p.AnimFinished = false
 		p.JustJumped = true
+	}
+
+	// Throw bottle (J key)
+	if ebiten.IsKeyPressed(ebiten.KeyJ) {
+		if !p.throwKeyHeld && p.BottleCount > 0 {
+			p.BottleCount--
+			p.JustThrewBottle = true
+		}
+		p.throwKeyHeld = true
+	} else {
+		p.throwKeyHeld = false
 	}
 }
 
@@ -272,13 +300,12 @@ func (p *Player) IsDeathAnimationFinished() bool {
 
 func (p *Player) collidesWith(plat *Platform) bool {
 	// Use hitbox for collision detection
-	hx := p.X + HitboxOffsetX
-	hy := p.Y + HitboxOffsetY
+	hx, hy, hw, hh := p.GetHitbox()
 
 	return hx < plat.X+plat.Width &&
-		hx+HitboxWidth > plat.X &&
+		hx+hw > plat.X &&
 		hy < plat.Y+plat.Height &&
-		hy+HitboxHeight > plat.Y
+		hy+hh > plat.Y
 }
 
 func (p *Player) getCurrentSprite() *ebiten.Image {
@@ -336,10 +363,11 @@ func (p *Player) Draw(screen *ebiten.Image, cameraX float64, debugMode bool) {
 	// Draw collision box in debug mode
 	if debugMode {
 		// Draw the actual hitbox, not the sprite bounds
-		x := float32(p.X + HitboxOffsetX - cameraX)
-		y := float32(p.Y + HitboxOffsetY)
-		w := float32(HitboxWidth)
-		h := float32(HitboxHeight)
+		hx, hy, hw, hh := p.GetHitbox()
+		x := float32(hx - cameraX)
+		y := float32(hy)
+		w := float32(hw)
+		h := float32(hh)
 
 		// Draw green rectangle outline for player hitbox
 		strokeWidth := float32(2)
@@ -362,5 +390,10 @@ func (p *Player) GetBounds() (x, y, w, h float64) {
 
 // GetHitbox returns the collision box (tighter than sprite bounds)
 func (p *Player) GetHitbox() (x, y, w, h float64) {
-	return p.X + HitboxOffsetX, p.Y + HitboxOffsetY, HitboxWidth, HitboxHeight
+	// Mirror the hitbox offset when sprite is flipped
+	offsetX := p.Hitbox.OffsetX
+	if p.FacingLeft {
+		offsetX = p.Width - p.Hitbox.OffsetX - p.Hitbox.Width
+	}
+	return p.X + offsetX, p.Y + p.Hitbox.OffsetY, p.Hitbox.Width, p.Hitbox.Height
 }
